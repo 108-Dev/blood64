@@ -1,0 +1,13 @@
+/// What the web page calls.
+namespace demo64
+
+@export("demo_frame")
+pub fn demo_frame(frame: i32, mut px: [u8], mut rgba: [u8]) {
+    paint(mut px, frame.to_i64())
+    expand(px, mut rgba)
+}
+
+@export("demo_sound")
+pub fn demo_sound(mut state: [f64], start: f64, rate: i32, mut out: [f32]) {
+    sing(mut state, start.to_i64(), rate.to_i64(), mut out)
+}

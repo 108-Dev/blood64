@@ -1,0 +1,234 @@
+/// The "sound chip" and its player: three voices, four waveforms, one filter.
+/// The player runs 50 times a second like the original music routines did.
+namespace demo64
+
+/// Slots per voice in the state the page keeps for us.
+const SLOTS: u64 = 12
+const PHASE: u64 = 0
+const LEVEL: u64 = 1
+const HZ: u64 = 2
+const WAVE: u64 = 3
+const WIDTH: u64 = 4
+const DECAY: u64 = 5
+const FLOOR: u64 = 6
+const VOLUME: u64 = 7
+const RISING: u64 = 8
+const COUNT_N: u64 = 9
+const LAST: u64 = 10
+
+// Filter and clock, after the three voices.
+const LOW: u64 = 36
+const BAND: u64 = 37
+const CUT: u64 = 38
+const DC: u64 = 39
+
+// Waveforms.
+const PULSE: f64 = 0.0
+const SAW: f64 = 1.0
+const TRI: f64 = 2.0
+const NOISE: f64 = 3.0
+
+// Chords per bar: root note, then third and fifth above it.
+const CHORDS_A: [i64; 24] = [50,3,7, 46,4,7, 53,4,7, 48,4,7, 50,3,7, 46,4,7, 53,4,7, 45,4,7]
+const CHORDS_B: [i64; 24] = [43,3,7, 50,3,7, 46,4,7, 48,4,7, 43,3,7, 50,3,7, 45,4,7, 45,4,7]
+
+// Tunes in eighth notes, 8 per bar. 0 lets the note ring.
+const TUNE_A: [i64; 64] = [
+    74,0,0,69,74,0,76,77, 77,0,76,74,0,0,70,72, 72,0,0,69,72,0,74,77, 76,0,0,0,72,74,76,79,
+    81,0,0,77,81,0,79,77, 79,0,77,74,0,0,70,74, 77,0,76,72,0,69,72,76, 76,0,73,0,69,0,73,76,
+]
+const TUNE_B: [i64; 64] = [
+    79,0,0,0,82,0,81,79, 81,0,0,77,74,0,0,0, 74,0,77,0,82,0,81,77, 79,0,0,76,72,0,0,0,
+    70,0,74,0,79,0,77,74, 77,0,76,74,69,0,0,0, 73,0,76,0,81,0,79,76, 77,76,73,76,69,0,0,0,
+]
+const BASS: [i64; 16] = [0,-1,0,12, -1,0,12,0, 0,-1,0,12, -1,0,10,12]
+
+fn hz(note: f64) -> f64 { 440.0 * std.f64.pow(2.0, (note - 69.0) / 12.0) }
+
+/// Start a note: the envelope climbs, then falls towards `floor`.
+fn strike(mut st: [f64], v: u64, decay: f64, floor: f64) {
+    st[v * SLOTS + RISING] = 1.0
+    st[v * SLOTS + DECAY] = decay
+    st[v * SLOTS + FLOOR] = floor
+}
+
+fn tone(mut st: [f64], v: u64, freq: f64, wave: f64, width: f64, volume: f64) {
+    st[v * SLOTS + HZ] = freq
+    st[v * SLOTS + WAVE] = wave
+    st[v * SLOTS + WIDTH] = width
+    st[v * SLOTS + VOLUME] = volume
+}
+
+/// What each voice does during tick `f` (one tick is one frame of the picture).
+fn play(mut st: [f64], f: i64) {
+    let v1 = SLOTS * 0
+    for v in 0u64..3 { st[v * SLOTS + VOLUME] = 0.0 }
+    st[CUT] = 6000.0
+    if f < CUTS[1] * BAR {
+        // Key clicks, then the data on the tape.
+        if f >= 50 && f < 170 && (f - 50) % 6 == 0 { strike(mut st, 0, 60.0, 0.0) }
+        if f >= 50 && f < 170 { tone(mut st, 0, 2400.0, NOISE, 0.5, 0.18) }
+        if f >= 210 && f < 330 {
+            strike(mut st, 0, 1.0, 1.0)
+            tone(mut st, 0, if hash(f) > 0.5 { 1200.0 } else { 2100.0 }, PULSE, 0.5, 0.07)
+            strike(mut st, 1, 1.0, 1.0)
+            tone(mut st, 1, 700.0 + hash(f * 3) * 3000.0, NOISE, 0.5, 0.1)
+        }
+        return
+    }
+    let m = f - CUTS[1] * BAR
+    let bar = m / BAR
+    let row = m % BAR / 6
+    let tick = m % 6
+    // The parts of the song follow the parts of the show.
+    let calm = bar >= 28 && bar < 32
+    let second = (bar >= 12 && bar < 20) || (bar >= 44 && bar < 52)
+    let solo = bar >= 20 && bar < 28
+    let drums = bar >= 4 && !calm
+    let lead = bar >= 4
+    let last = bar == 59
+    let ci = ((bar % 8) * 3).to_u64()
+    let root = if second { CHORDS_B[ci] } else { CHORDS_A[ci] }
+    let third = if second { CHORDS_B[ci + 1] } else { CHORDS_A[ci + 1] }
+    let fifth = if second { CHORDS_B[ci + 2] } else { CHORDS_A[ci + 2] }
+    let t = m.to_f64()
+
+    // Voice 3: a chord faked by racing through its notes, one per tick.
+    if last { root = 50
+        third = 3
+        fifth = 7 }
+    let step = m % 4
+    let leg = if step == 0 { 0i64 } else if step == 1 { third } else if step == 2 { fifth } else { 12i64 }
+    if tick == 0 && (row % 4 == 0 || row % 4 == 3 || (row % 8 == 6)) && (!last || row == 0) { strike(mut st, 2, if last { 1.1 } else if calm { 3.0 } else { 9.0 }, if last { 0.0 } else { 0.22 }) }
+    tone(mut st, 2, hz((root + leg + 12).to_f64()), PULSE, 0.5 + 0.38 * sin(t * 0.045), if lead { 0.42 } else { 0.55 })
+    if drums && !last && row % 2 == 0 && row % 4 == 2 && tick == 0 {
+        strike(mut st, 2, 30.0, 0.0)
+        tone(mut st, 2, 9000.0, NOISE, 0.5, 0.4)
+    }
+
+    // Voice 2: bass and drums share one voice, so the drums steal it for a moment.
+    let hop = BASS[row.to_u64()]
+    let bass_row = if hop < 0 { BASS[(row - 1).to_u64()] } else { hop }
+    let low = root - 12
+    if tick == 0 && hop >= 0 && !last { strike(mut st, 1, if calm { 5.0 } else { 8.0 }, 0.25) }
+    if last && row == 0 && tick == 0 { strike(mut st, 1, 1.0, 0.0) }
+    tone(mut st, 1, hz((low + (if last { 0i64 } else { bass_row })).to_f64()), if calm { TRI } else { SAW }, 0.5, if calm { 0.6 } else { 0.62 })
+    if drums && !last {
+        let since = m % 48
+        let kick = since < 5 || (row == 10 && tick < 5)
+        let k = if since < 5 { since } else { tick }
+        let snare = since - 24
+        let fill = bar % 8 == 7 && row >= 12
+        if kick {
+            if k == 0 { strike(mut st, 1, 7.0, 0.0) }
+            tone(mut st, 1, if k == 0 { 5000.0 } else { 210.0 / k.to_f64() + 38.0 }, if k == 0 { NOISE } else { TRI }, 0.5, 1.15)
+        } else if snare >= 0 && snare < 9 {
+            if snare == 0 { strike(mut st, 1, 14.0, 0.0) }
+            tone(mut st, 1, if snare == 1 { 210.0 } else { 6200.0 - snare.to_f64() * 260.0 }, if snare == 1 { TRI } else { NOISE }, 0.5, 0.85)
+        } else if fill {
+            if tick == 0 { strike(mut st, 1, 16.0, 0.0) }
+            tone(mut st, 1, 4200.0 + row.to_f64() * 200.0, NOISE, 0.5, 0.7)
+        }
+    }
+
+    // Voice 1: the tune, with a late vibrato; or a run of broken chords for the twister.
+    if !lead {
+        st[CUT] = 500.0 + 5000.0 * unit(t / 360.0) * unit(t / 360.0)
+        return
+    }
+    if last {
+        if m % BAR == 0 { strike(mut st, 0, 0.9, 0.0) }
+        tone(mut st, 0, hz(74.0 + sin(t * 0.7) * 0.12), PULSE, 0.4, 0.5)
+        st[CUT] = 5000.0 - (m % BAR).to_f64() * 45.0
+        return
+    }
+    if solo {
+        let k = (row * 5 + bar * 3) % 8
+        let deg = match k { 0 => 0i64, 1 => third, 2 => fifth, 3 => 12i64, 4 => 12 + third, 5 => 12 + fifth, 6 => 24i64, _ => 12i64 }
+        if tick == 0 { strike(mut st, 0, 10.0, 0.12) }
+        tone(mut st, 0, hz((root + 12 + deg).to_f64() + (if tick >= 4 { 0.0 } else { sin(t * 0.9) * 0.05 })), PULSE, 0.22 + 0.16 * sin(t * 0.031), 0.62)
+        st[CUT] = 2600.0 + 2200.0 * sin(t * 0.016)
+        return
+    }
+    // Look back for the note that is ringing.
+    let at = (bar % 8) * 8 + row / 2
+    let back: i64 = 0
+    while back < 7 && (if second { TUNE_B[(at - back).to_u64()] } else { TUNE_A[(at - back).to_u64()] }) == 0 { back += 1 }
+    let note = if second { TUNE_B[(at - back).to_u64()] } else { TUNE_A[(at - back).to_u64()] }
+    let held = back * 12 + m % 12
+    if held == 0 { strike(mut st, 0, if calm { 1.6 } else { 3.2 }, 0.45) }
+    let wobble = sin(held.to_f64() * 0.72) * 0.22 * unit((held - 10).to_f64() / 14.0)
+    let scoop = if held < 3 { (held - 3).to_f64() * 0.33 } else { 0.0 }
+    let up = if bar >= 36 && bar < 44 && held % 2 == 1 { 12.0 } else { 0.0 }
+    tone(mut st, 0, hz(note.to_f64() + wobble + scoop + up), if calm { TRI } else { PULSE }, 0.3 + 0.18 * sin(t * 0.027), if calm { 0.7 } else { 0.72 })
+    st[CUT] = if calm { 1500.0 + 900.0 * sin(t * 0.03) } else { 7000.0 }
+    st[v1 + LAST] = note.to_f64()
+}
+
+/// Rounds the corner of a jump in a waveform, which removes harsh digital overtones.
+fn blep(p: f64, d: f64) -> f64 {
+    if p < d { let x = p / d
+        return x + x - x * x - 1.0 }
+    if p > 1.0 - d { let x = (p - 1.0) / d
+        return x * x + x + x + 1.0 }
+    0.0
+}
+
+fn wrap(p: f64) -> f64 { p - p.to_i64().to_f64() }
+
+fn voice(mut st: [f64], v: u64, rate: f64) -> f64 {
+    let o = v * SLOTS
+    let d = st[o + HZ] / rate
+    let p = st[o + PHASE] + d
+    if p >= 1.0 {
+        p = wrap(p)
+        st[o + COUNT_N] = st[o + COUNT_N] + 1.0
+    }
+    st[o + PHASE] = p
+    let level = st[o + LEVEL]
+    if st[o + RISING] > 0.0 {
+        level += 1.0 / (0.003 * rate)
+        if level >= 1.0 { level = 1.0
+            st[o + RISING] = 0.0 }
+    } else {
+        level += (st[o + FLOOR] - level) * st[o + DECAY] / rate
+    }
+    st[o + LEVEL] = level
+    let w = st[o + WAVE]
+    let s = if w == PULSE {
+        let q = st[o + WIDTH]
+        (if p < q { 1.0 } else { -1.0 }) + blep(p, d) - blep(wrap(p + 1.0 - q), d) - (2.0 * q - 1.0)
+    } else if w == SAW {
+        2.0 * p - 1.0 - blep(p, d)
+    } else if w == TRI {
+        (if p < 0.5 { 4.0 * p - 1.0 } else { 3.0 - 4.0 * p }) * 1.3
+    } else {
+        hash(st[o + COUNT_N].to_i64() + v.to_i64() * 1000003) * 2.0 - 1.0
+    }
+    s * level * st[o + VOLUME]
+}
+
+/// Fill `out` with sound, starting `start` samples into the show.
+pub fn sing(mut st: [f64], start: i64, rate: i64, mut out: [f32]) {
+    let per = rate / 50
+    let r = rate.to_f64()
+    for i in 0..out.len() {
+        let n = start + i.to_i64()
+        if n % per == 0 { play(mut st, n / per % LENGTH) }
+        let a = voice(mut st, 0, r)
+        let b = voice(mut st, 1, r)
+        let c = voice(mut st, 2, r)
+        let mix = a * 0.55 + b * 0.75 + c * 0.45
+        // The chip's resonant low-pass filter, run twice per sample to stay stable.
+        let k = 2.0 * sin(3.14159 * st[CUT] / (r * 2.0))
+        for _ in 0u64..2 {
+            st[LOW] = st[LOW] + k * st[BAND]
+            let high = mix - st[LOW] - 0.75 * st[BAND]
+            st[BAND] = st[BAND] + k * high
+        }
+        // Block the constant offset, then a soft limit.
+        st[DC] = st[DC] + (st[LOW] - st[DC]) * 0.001
+        let y = (st[LOW] - st[DC]) * 0.62
+        out[i] = (y / sqrt(1.0 + y * y)).to_f32()
+    }
+}

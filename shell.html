@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BLOOD 64: a C64-style demo written in Blood</title>
+<meta name="description" content="Two minutes of 80s-style C64 demo: 16 colours, 3 voices, every pixel and note computed live in 62 KB of Blood.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="BLOOD 64">
+<meta property="og:description" content="A C64-style demo written in the Blood language. 16 colours, 3 voices, 62 KB, no images, no samples.">
+<meta property="og:url" content="https://108-dev.github.io/blood64/">
+<meta property="og:image" content="https://108-dev.github.io/blood64/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath fill='%23c46c71' d='M4 0L7 5A3 3 0 1 1 1 5Z'/%3E%3C/svg%3E">
+<style>
+  html,body{height:100%;margin:0;background:#07070b;color:#b2b2b2;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}
+  body{display:grid;grid-template-rows:1fr auto;justify-items:center;align-items:center}
+  #tv{position:relative;width:min(100vw,calc((100vh - 68px)*384/272));aspect-ratio:384/272;background:#000;overflow:hidden}
+  #tv:fullscreen{width:100vw;height:100vh;aspect-ratio:auto;display:grid;place-items:center}
+  #tv:fullscreen canvas{width:min(100vw,calc(100vh*384/272));height:auto}
+  canvas{display:block;width:100%;height:100%}
+  #on{position:absolute;inset:0;width:100%;border:0;background:#2e2c9b;color:#b8b6ff;font:inherit;font-size:clamp(14px,2.2vw,24px);cursor:pointer}
+  #on b{display:block;color:#fff;font-size:1.6em;margin-bottom:.6em}
+  #on small{display:block;margin-top:1.4em;font-size:.72em}
+  #on:focus-visible{outline:4px solid #edf171;outline-offset:-10px}
+  #on[hidden]{display:none}
+  nav{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 6px;padding:10px 8px}
+  nav button,nav a{min-height:44px;padding:0 12px;border:0;border-radius:4px;background:none;color:#d8d8d8;font:inherit;cursor:pointer;touch-action:manipulation}
+  nav a{display:flex;align-items:center;color:#a9a7ff}
+  nav button:hover,nav a:hover{background:#2e2c9b;color:#fff}
+  nav button:focus-visible,nav a:focus-visible{outline:2px solid #edf171}
+  nav i{font-style:normal;color:#8a8a8a}
+  @media (hover:none){nav i{display:none}}
+</style>
+<div id="tv">
+  <canvas id="c" width="1536" height="1088" aria-label="Animated demo"></canvas>
+  <button id="on"><b>BLOOD 64</b>Click to switch on<small>Turn the sound up. Contains fast flashing colours.</small></button>
+</div>
+<nav aria-label="Controls">
+  <button data-k="arrowleft">← Back</button><button data-k=" ">Pause <i>Space</i></button><button data-k="arrowright">Next →</button>
+  <button data-k="f" id="full">Full screen <i>F</i></button><button data-k="c">TV effect <i>C</i></button><button data-k="m">Mute <i>M</i></button><button data-k="r">Restart <i>R</i></button>
+  <a href="https://github.com/108-Dev/blood64">@@KB@@ KB of Blood: see the code</a>
+</nav>
+<script>
+// Only a television: Blood computes every pixel and every sound sample below.
+const W = 384, H = 272, N = W * H, CHUNK = 2048, FPS = 50, LENGTH = 6144, CUTS = [0, 4, 16, 24, 32, 36, 40, 48, 56].map(b => b * 96);
+const $ = id => document.getElementById(id), tv = $('tv'), g = $('c').getContext('2d');
+const small = Object.assign(document.createElement('canvas'), {width: W, height: H}), sg = small.getContext('2d');
+const lines = Object.assign(document.createElement('canvas'), {width: 1, height: 4}), lg = lines.getContext('2d');
+lg.fillStyle = 'rgba(0,0,0,.34)'; lg.fillRect(0, 3, 1, 1); lg.fillStyle = 'rgba(0,0,0,.12)'; lg.fillRect(0, 2, 1, 1);
+const scan = g.createPattern(lines, 'repeat');
+const glass = g.createRadialGradient(768, 544, 500, 768, 544, 1000); glass.addColorStop(0, 'rgba(0,0,0,0)'); glass.addColorStop(1, 'rgba(0,0,0,.55)');
+let e, px, rgba, state, pcm, ac, vol, t0 = 0, next = 0, pos = 0, queue = [], crt = true, shown = -1;
+
+const now = () => Math.max(0, Math.floor((ac.currentTime - t0 - (ac.outputLatency || 0)) * FPS));
+function seek(frame) {
+  queue.forEach(s => s.stop()); queue = [];
+  new Uint8Array(e.memory.buffer, state, 512).fill(0);
+  pos = frame * (ac.sampleRate / FPS | 0);
+  next = ac.currentTime + 0.06; t0 = next - frame / FPS; shown = -1;
+}
+function feed() { // keep a little more than a second of sound ready
+  while (next < ac.currentTime + 1.2) {
+    e.demo_sound(state, 64, pos, ac.sampleRate, pcm, CHUNK);
+    const b = ac.createBuffer(1, CHUNK, ac.sampleRate), s = ac.createBufferSource();
+    b.copyToChannel(new Float32Array(e.memory.buffer, pcm, CHUNK), 0);
+    s.buffer = b; s.connect(vol); s.start(next); queue.push(s);
+    s.onended = () => { queue = queue.filter(q => q !== s); };
+    pos += CHUNK; next += CHUNK / ac.sampleRate;
+  }
+}
+function draw() {
+  requestAnimationFrame(draw);
+  if (ac.state !== 'running') return;
+  feed();
+  const f = now(); if (f === shown) return; shown = f;
+  e.demo_frame(f, px, N, rgba, N * 4);
+  sg.putImageData(new ImageData(new Uint8ClampedArray(e.memory.buffer, rgba, N * 4).slice(), W, H), 0, 0);
+  g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.imageSmoothingEnabled = false;
+  g.drawImage(small, 0, 0, 1536, 1088);
+  if (!crt) return;
+  g.globalCompositeOperation = 'lighter'; g.globalAlpha = .3; g.imageSmoothingEnabled = true;
+  g.drawImage(small, -6, -4, 1548, 1096); // soft glow
+  g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+  g.fillStyle = scan; g.fillRect(0, 0, 1536, 1088); g.fillStyle = glass; g.fillRect(0, 0, 1536, 1088);
+}
+$('on').onclick = async () => {
+  $('on').hidden = true;
+  ac = new AudioContext(); vol = ac.createGain(); vol.connect(ac.destination); await ac.resume();
+  const bin = Uint8Array.from(atob('@@WASM@@'), c => c.charCodeAt(0));
+  e = (await WebAssembly.instantiate(bin, {})).instance.exports; e.__wasm_call_ctors?.();
+  [px, rgba, state, pcm] = [N, N * 4, 512, CHUNK * 4].map(n => e.blood_alloc(n, 16) >>> 0);
+  seek((+location.hash.slice(1) || 0) % LENGTH);
+  setInterval(() => ac.state === 'running' && feed(), 400);
+  draw();
+};
+function press(key) {
+  if (!e) return false;
+  const f = now() % LENGTH, part = CUTS.findLastIndex(c => c <= f);
+  if (key === ' ') ac.state === 'running' ? ac.suspend() : ac.resume();
+  else if (key === 'arrowright') seek(CUTS[(part + 1) % CUTS.length]);
+  else if (key === 'arrowleft') seek(CUTS[f - CUTS[part] > 100 ? part : Math.max(0, part - 1)]);
+  else if (key === 'f') document.fullscreenElement ? document.exitFullscreen() : tv.requestFullscreen();
+  else if (key === 'c') { crt = !crt; shown = -1; }
+  else if (key === 'm') vol.gain.value = vol.gain.value ? 0 : 1;
+  else if (key === 'r') seek(0);
+  else return false;
+  return true;
+}
+addEventListener('keydown', k => {
+  if (k.metaKey || k.ctrlKey || k.altKey || (k.key === ' ' && k.target.closest?.('nav'))) return;
+  if (press(k.key.toLowerCase())) k.preventDefault();
+});
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => press(b.dataset.k));
+if (!tv.requestFullscreen) $('full').hidden = true; // iPhones
+</script>
+</html>

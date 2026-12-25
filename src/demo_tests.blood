@@ -1,0 +1,26 @@
+namespace demo64
+
+test "every part only uses the 16 colours and is repeatable" {
+    let a: Vec<u8> = Vec.filled(104448, 99)
+    let b: Vec<u8> = Vec.filled(104448, 99)
+    for part in 0u64..9 {
+        let f = CUTS[part] * BAR + 60
+        paint(mut a, f)
+        paint(mut b, f)
+        let ok = true
+        for i in 0..a.len() { if a[i] > 15 || a[i] != b[i] { ok = false } }
+        assert ok
+    }
+}
+
+test "the sound never clips and is not silent" {
+    let st: [f64; 64] = [0.0; 64]
+    let out: [f32; 4096] = [0.0; 4096]
+    let peak: f64 = 0.0
+    for k in 0i64..40 {
+        sing(mut st, 44100 * 30 + k * 4096, 44100, mut out)
+        for i in 0u64..4096 { let v = fabs(out[i].to_f64())
+            if v > peak { peak = v } }
+    }
+    assert peak > 0.2 && peak < 1.0
+}
